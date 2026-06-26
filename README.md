@@ -1,9 +1,9 @@
 # kagent on EKS — Infrastructure
 
-EKS cluster in `us-east-1` running kagent on CPU nodes and Ollama on GPU nodes.
+EKS cluster in `us-east-1` running kagent on CPU nodes and llama-server on GPU nodes.
 Managed with OpenTofu. A single `tofu apply` provisions everything: VPC, EKS
 cluster, node groups, NVIDIA device plugin, EBS storage, Cluster Autoscaler,
-Node Termination Handler, AWS Load Balancer Controller, Ollama, and kagent.
+Node Termination Handler, AWS Load Balancer Controller, llama-server, and kagent.
 
 ## Prerequisites
 
@@ -100,8 +100,8 @@ The apply takes 25–35 minutes end-to-end:
 | VPC + subnets | ~2 min |
 | EKS control plane | ~12 min |
 | Node groups | ~5 min |
-| Helm releases (NVIDIA, CA, NTH, LBC, Ollama, kagent) | ~5 min |
-| Ollama model pull (llama3.2 default, fresh volume) | ~2 min |
+| Helm releases (NVIDIA, CA, NTH, LBC, llama-server, kagent) | ~5 min |
+| llama-server model pull (llama3.2 default, fresh volume) | ~2 min |
 
 ### 7. Configure kubectl and verify
 
@@ -111,8 +111,8 @@ $(tofu output -raw kubeconfig_command)
 # All nodes ready — GPU nodes show nvidia.com/gpu=true
 kubectl get nodes -L nvidia.com/gpu,workload-type,role
 
-# Ollama on a GPU node
-kubectl get pods -n ollama -o wide
+# llama-server on a GPU node
+kubectl get pods -n llama-server -o wide
 
 # kagent components on system nodes
 kubectl get pods -n kagent -o wide
@@ -164,16 +164,6 @@ ollama_pvc_size = "200Gi"
 | `ollama_pvc_size` | `100Gi` | EBS volume size for model weights |
 | `ollama_num_ctx` | `64000` | Context window size (tokens) passed to Ollama |
 
-### Pulling additional models after deploy
-
-```bash
-kubectl exec -n ollama deploy/ollama -- ollama pull qwen2.5:14b
-```
-
-To make the pull permanent (survives pod restarts), add the model to
-`ollama_models` in `terraform.tfvars` and run `tofu apply`.
-
----
 
 ## Teardown
 
@@ -190,13 +180,13 @@ tofu destroy -var-file=terraform.tfvars
 
 Destroys in reverse dependency order (~15 min):
 1. kagent Ingress → ALB deleted by AWS LBC
-2. kagent and Ollama Helm releases
+2. kagent and llama-server Helm releases
 3. Cluster Autoscaler, Node Termination Handler, LBC, NVIDIA device plugin
 4. EBS CSI addon and StorageClasses
 5. EKS node groups and cluster
 6. VPC, subnets, NAT gateway, IAM roles
 
-> **Note on Ollama model data:** The Ollama PVC uses the `ebs-gp3-retain`
+> **Note on llama model data:** The llama PVC uses the `ebs-gp3-retain`
 > StorageClass (`reclaim_policy = Retain`). Destroying the stack leaves the
 > EBS volume intact — you will need to delete it manually in the AWS console
 > or via the CLI if you want a full teardown:
@@ -238,28 +228,28 @@ AWS ALB  (provisioned by AWS LBC from Ingress managed in OpenTofu)
     ▼
 kagent UI  (CPU system node, namespace: kagent, port 8080)
     │
-kagent Engine ──HTTP──► ollama.ollama.svc.cluster.local
+kagent Engine ──HTTP──► llama-server.llama-server.svc.cluster.local
                                     │
                                     ▼
-                         Ollama pod (GPU node, g5.2xlarge)
+                         llama-server pod (GPU node, g5.2xlarge)
                            nvidia.com/gpu: 1 (A10G, 24 GB VRAM)
                            EBS gp3-retain PVC (model weights, 100 Gi default)
 ```
 
-| Layer | Component | Module |
-|---|---|---|
-| IaC | OpenTofu + `terraform-aws-modules/eks` v21 | — |
-| Network | VPC, 3 AZs, /20 private + /24 public subnets, single NAT | `modules/vpc` |
-| Cluster | EKS 1.33, audit logs, private + public endpoint | `modules/eks` |
-| System nodes | `m5.large` x2, ON_DEMAND, no taints | `modules/eks` |
-| GPU Spot nodes | `g5.2xlarge` (diverse list), Spot, CA-managed | `modules/eks` |
-| GPU on-demand fallback | `g5.2xlarge`, ON_DEMAND, CA-managed | `modules/eks` |
-| GPU device plugin | NVIDIA Device Plugin + GFD | `modules/gpu-addons` |
-| Spot handling | AWS Node Termination Handler | `modules/node-termination-handler` |
-| Autoscaling | Cluster Autoscaler with IRSA | `modules/cluster-autoscaler` |
-| Storage (default) | EBS CSI, `ebs-gp3` (Delete policy) | `modules/storage` |
-| Storage (models) | EBS CSI, `ebs-gp3-retain` (Retain policy) | `modules/storage` |
-| Ingress controller | AWS LBC v2.13.2 | `modules/ingress` |
-| LLM server | Ollama (GPU node, ebs-gp3-retain PVC) | `modules/ollama` |
-| Agent framework | kagent v0.9.9 (CPU nodes) | `modules/kagent` |
-| kagent UI access | ALB Ingress, HTTP | `modules/kagent` |
+| Layer | Component                                                | Module                           |
+|---|----------------------------------------------------------|----------------------------------|
+| IaC | OpenTofu + `terraform-aws-modules/eks` v21               | —                                |
+| Network | VPC, 3 AZs, /20 private + /24 public subnets, single NAT | `modules/vpc`                    |
+| Cluster | EKS 1.33, audit logs, private + public endpoint          | `modules/eks`                    |
+| System nodes | `m5.large` x2, ON_DEMAND, no taints                      | `modules/eks`                    |
+| GPU Spot nodes | `g5.2xlarge` (diverse list), Spot, CA-managed            | `modules/eks`                    |
+| GPU on-demand fallback | `g5.2xlarge`, ON_DEMAND, CA-managed                      | `modules/eks`                    |
+| GPU device plugin | NVIDIA Device Plugin + GFD                               | `modules/gpu-addons`             |
+| Spot handling | AWS Node Termination Handler                             | `modules/node-termination-handler` |
+| Autoscaling | Cluster Autoscaler with IRSA                             | `modules/cluster-autoscaler`     |
+| Storage (default) | EBS CSI, `ebs-gp3` (Delete policy)                       | `modules/storage`                |
+| Storage (models) | EBS CSI, `ebs-gp3-retain` (Retain policy)                | `modules/storage`                |
+| Ingress controller | AWS LBC v2.13.2                                          | `modules/ingress`                |
+| LLM server | llama-server (GPU node, ebs-gp3-retain PVC)              | `modules/llama-server`           |
+| Agent framework | kagent v0.9.9 (CPU nodes)                                | `modules/kagent`                 |
+| kagent UI access | ALB Ingress, HTTP                                        | `modules/kagent`                 |
