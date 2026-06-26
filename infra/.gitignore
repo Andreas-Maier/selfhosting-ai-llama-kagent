@@ -1,0 +1,26 @@
+# MED-01 / MED-12: Keep generated and sensitive files out of version control.
+
+# OpenTofu working directory — contains provider binaries and cached modules.
+.terraform/
+
+# State files — state is stored remotely in S3. Local copies must never be
+# committed as they may contain sensitive resource attributes.
+*.tfstate
+*.tfstate.backup
+
+# Backend config with real bucket/table names — copy from backend.hcl.example.
+backend.hcl
+
+# Variable overrides that may contain secrets or environment-specific values.
+*.tfvars
+!*.tfvars.example
+
+# Override files — used for local development hacks, never for production.
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Crash log from failed provider calls.
+crash.log
+crash.*.log

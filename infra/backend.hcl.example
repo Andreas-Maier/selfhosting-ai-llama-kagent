@@ -1,0 +1,5 @@
+# Copy this file to backend.hcl (gitignored) and fill in your values.
+# Then run: tofu init -backend-config=backend.hcl
+
+bucket         = "my-kagent-tfstate"   # globally unique S3 bucket name
+dynamodb_table = "my-kagent-tflock"    # DynamoDB table name
