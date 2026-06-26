@@ -47,7 +47,7 @@ If you only want to have an AI model in your cluster you can spare all the kagen
 
 ## How to get this setup running? 
 
-You can find the necessary code [here]().
+You can find the necessary code [here](https://github.com/Andreas-Maier/selfhosting-ai-llama-kagent).
 
 ### Prerequisites
 We are using opentofu to deploy this stack onto AWS as this the easiest way to get access to a kubernetes cluster and GPU nodes for an example at a reasonable price. 
