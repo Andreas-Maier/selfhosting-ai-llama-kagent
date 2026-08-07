@@ -27,6 +27,6 @@ output "oidc_provider_arn" {
 }
 
 output "gpu_node_group_name" {
-  description = "Name of the Spot GPU managed node group."
+  description = "Name of the GPU managed node group."
   value       = "gpu"
 }

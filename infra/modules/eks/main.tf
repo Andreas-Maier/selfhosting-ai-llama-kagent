@@ -48,7 +48,7 @@ module "eks" {
   # mutations — required by most compliance frameworks.
   enabled_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
 
-  # HIGH-02: Addon versions are pinned to tested versions for EKS 1.33.
+  # HIGH-02: Addon versions are pinned to tested versions for EKS 1.37.
   # Update in a dedicated PR after consulting:
   # https://docs.aws.amazon.com/eks/latest/userguide/managing-add-ons.html
   # EBS CSI is managed in modules/storage to keep its IAM concerns together.
@@ -60,15 +60,15 @@ module "eks" {
     # Without this, nodes boot in parallel with addon installation and the
     # kubelet reports "cni plugin not initialized" until the race resolves.
     coredns = {
-      addon_version  = "v1.12.4-eksbuild.18"
+      addon_version  = "v1.14.7-eksbuild.35"
       before_compute = true
     }
     kube-proxy = {
-      addon_version  = "v1.33.10-eksbuild.13"
+      addon_version  = "v1.37.0-eksbuild.39"
       before_compute = true
     }
     vpc-cni = {
-      addon_version  = "v1.22.2-eksbuild.1"
+      addon_version  = "v1.23.3-eksbuild.1"
       before_compute = true
     }
   }
@@ -93,38 +93,20 @@ module "eks" {
       }
     }
 
-    # GPU Spot nodes — primary pool for Ollama inference.
-    # HIGH-05: desired_size is managed by Cluster Autoscaler at runtime.
-    # The EKS module v21 already ignores scaling_config[0].desired_size in its
-    # internal lifecycle block, so no lifecycle passthrough is needed here.
+    # GPU nodes — llama-server inference.
+    # ON_DEMAND only (no Spot): min_size=1 guarantees at least one GPU node
+    # at all times; the Cluster Autoscaler can scale up to gpu_max_size under
+    # load but never scales below 1. desired_size matches min so the first
+    # node boots at cluster creation.
     gpu = {
       name           = "gpu"
       ami_type       = "AL2023_x86_64_NVIDIA"
-      instance_types = var.gpu_spot_instance_types
-      capacity_type  = "SPOT"
-
-      min_size     = var.gpu_min_size
-      max_size     = var.gpu_max_size
-      desired_size = var.gpu_desired_size
-
-      labels = local.gpu_labels
-      taints = local.gpu_taint
-      tags   = local.ca_tags
-    }
-
-    # GPU on-demand fallback — active pool while Spot is unavailable.
-    # Starts at desired_size = 1 so Ollama has a node to schedule on.
-    # Cluster Autoscaler manages scaling from here.
-    # MED-10: separate variable from the Spot group.
-    gpu-ondemand = {
-      name           = "gpu-ondemand"
-      ami_type       = "AL2023_x86_64_NVIDIA"
-      instance_types = var.gpu_ondemand_instance_types
+      instance_types = var.gpu_instance_types
       capacity_type  = "ON_DEMAND"
 
-      min_size     = 0
+      min_size     = 1 # TODO: back to 1
       max_size     = var.gpu_max_size
-      desired_size = 1
+      desired_size = 1 # TODO: back to 1 and later execute kubectl patch cronjob sre-optimizer-nightly -n kagent -p '{"spec":{"suspend":false}}'
 
       labels = local.gpu_labels
       taints = local.gpu_taint
@@ -138,4 +120,21 @@ module "eks" {
   # in the same apply as the cluster. Replace with explicit access_entries if
   # you adopt a dedicated CD role with narrower permissions.
   enable_cluster_creator_admin_permissions = true
+
+  # Intra-node 443/tcp: substrate components listen on 443 (ate-api-server
+  # grpc, atelet) and are called cross-node (atenet-egress -> api, worker ->
+  # atelet). The default node SG only allows 443 from the cluster SG, so
+  # pod-to-pod traffic on 443 between nodes is dropped — the golden-actor
+  # bootstrap deadlocks on "Connect: deadline has elapsed" when kube-dns
+  # round-robins to a replica on another node.
+  node_security_group_additional_rules = {
+    intra_node_443 = {
+      description = "Node to node 443/tcp - substrate api/grpc pods called cross-node"
+      protocol    = "tcp"
+      from_port   = 443
+      to_port     = 443
+      type        = "ingress"
+      self        = true
+    }
+  }
 }

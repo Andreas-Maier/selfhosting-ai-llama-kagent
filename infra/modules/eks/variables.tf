@@ -49,39 +49,17 @@ variable "system_max_size" {
   type        = number
 }
 
-# ── GPU Spot node group ───────────────────────────────────────────────────────
+# ── GPU node group (on-demand) ────────────────────────────────────────────────
 
-variable "gpu_spot_instance_types" {
+variable "gpu_instance_types" {
   description = <<-EOT
-    Instance types for the Spot GPU node group, listed in preference order.
-    A diverse list improves Spot availability — EKS picks from whichever
-    type has capacity at the time.
+    Instance types for the GPU node group. Kept narrow (single preferred
+    type) for cost predictability.
   EOT
   type        = list(string)
-}
-
-variable "gpu_min_size" {
-  description = "Minimum GPU nodes across both Spot and on-demand groups."
-  type        = number
 }
 
 variable "gpu_max_size" {
-  description = "Maximum GPU nodes per node group."
+  description = "Maximum GPU nodes in the node group (Cluster Autoscaler scale-up headroom)."
   type        = number
-}
-
-variable "gpu_desired_size" {
-  description = "Initial GPU node count on cluster creation (Spot group only)."
-  type        = number
-}
-
-# ── GPU on-demand fallback node group ─────────────────────────────────────────
-
-variable "gpu_ondemand_instance_types" {
-  description = <<-EOT
-    Instance types for the on-demand GPU fallback group.
-    Kept narrow (single preferred type) for cost predictability.
-    Cluster Autoscaler scales this up when Spot capacity is exhausted.
-  EOT
-  type        = list(string)
 }
