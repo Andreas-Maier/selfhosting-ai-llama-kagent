@@ -25,9 +25,9 @@ variable "environment" {
 }
 
 variable "kubernetes_version" {
-  description = "EKS Kubernetes version."
+  description = "EKS Kubernetes version. kagent 1.0 requires 1.37+ (PodCertificateRequest and ClusterTrustBundle GA)."
   type        = string
-  default     = "1.33"
+  default     = "1.37"
 }
 
 # ── Network ───────────────────────────────────────────────────────────────────
@@ -71,45 +71,20 @@ variable "system_max_size" {
   default     = 4
 }
 
-# ── GPU Spot node group ───────────────────────────────────────────────────────
+# ── GPU node group (on-demand) ────────────────────────────────────────────────
 
-# MED-10: Spot and on-demand GPU groups use separate variables so the Spot
-# group can carry a diverse instance list (more chances to find capacity)
-# while on-demand stays narrow for cost predictability.
-
-variable "gpu_spot_instance_types" {
+variable "gpu_instance_types" {
   description = <<-EOT
-    Instance types for the Spot GPU node group, listed in preference order.
-    A diverse list improves Spot availability.
-  EOT
-  type        = list(string)
-  default     = ["g5.2xlarge", "g5.4xlarge", "g5.xlarge", "g4dn.2xlarge"]
-}
-
-variable "gpu_ondemand_instance_types" {
-  description = <<-EOT
-    Instance types for the on-demand GPU fallback node group.
-    Kept narrow (single preferred type) for cost predictability.
+    Instance types for the (on-demand) GPU node group. Kept narrow (single
+    preferred type) for cost predictability.
   EOT
   type        = list(string)
   default     = ["g5.2xlarge"]
 }
 
-variable "gpu_min_size" {
-  description = "Minimum GPU nodes. 0 allows scale-to-zero when idle."
-  type        = number
-  default     = 0
-}
-
 variable "gpu_max_size" {
-  description = "Maximum GPU nodes per node group."
+  description = "Maximum GPU nodes in the node group (Cluster Autoscaler scale-up headroom)."
   type        = number
   default     = 5
-}
-
-variable "gpu_desired_size" {
-  description = "Initial GPU node count on cluster creation (Spot group)."
-  type        = number
-  default     = 1
 }
 

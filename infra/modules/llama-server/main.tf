@@ -119,7 +119,7 @@ resource "kubernetes_deployment_v1" "this" {
                 echo "Model already present at $MODEL_PATH, skipping download."
                 exit 0
               fi
-              echo "Downloading ${var.model_filename} (18.6 GB) from HuggingFace..."
+              echo "Downloading ${var.model_filename} (~18.8 GB) from HuggingFace..."
               curl -L \
                 --retry 5 \
                 --retry-delay 10 \
@@ -146,17 +146,20 @@ resource "kubernetes_deployment_v1" "this" {
           image             = var.image
           image_pull_policy = "IfNotPresent"
 
-          args = [
+          args = compact([
             "-m", "/models/${var.model_filename}",
             "-c", tostring(var.context_size),
             "-ngl", tostring(var.gpu_layers),
-            "-fa", "on", # Flash Attention — explicit value prevents parser consuming next arg
-            "--jinja",   # Jinja chat templates for tool/function calling
+            "-fa", "on",                         # Flash Attention — explicit value prevents parser consuming next arg
+            "--cache-type-k", var.kv_cache_type, # KV quant — requires Flash Attention
+            "--cache-type-v", var.kv_cache_type,
+            "--jinja", # Jinja chat templates for tool/function calling
             "--parallel", tostring(var.parallel),
-            "--reasoning-budget", tostring(var.reasoning_budget), # cap thinking tokens
-            "--metrics",                                          # Prometheus-compatible /metrics endpoint
-            "--alias", "qwen3-30b",                               # model name returned by /v1/models
-          ]
+            "--reasoning-budget", tostring(var.reasoning_budget),    # cap thinking tokens
+            "--metrics",                                             # Prometheus-compatible /metrics endpoint
+            "--alias", var.model_alias,                              # model name returned by /v1/models
+            var.speculative_decoding ? "--spec-type draft-mtp" : "", # MTP speculative decoding (opt-in)
+          ])
 
           port {
             name           = "http"
@@ -171,7 +174,7 @@ resource "kubernetes_deployment_v1" "this" {
           }
 
           # Readiness: /health returns 200 once the model is fully loaded
-          # into VRAM. Loading 18.6 GB from EBS via mmap takes 60-90 s.
+          # into VRAM. Loading ~18.8 GB from EBS via mmap takes 60-90 s.
           readiness_probe {
             http_get {
               path = "/health"

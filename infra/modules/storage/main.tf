@@ -43,8 +43,8 @@ resource "aws_iam_role_policy_attachment" "ebs_csi" {
 resource "aws_eks_addon" "ebs_csi" {
   cluster_name                = var.cluster_name
   addon_name                  = "aws-ebs-csi-driver"
-  addon_version               = "v1.62.0-eksbuild.1"
-  resolve_conflicts_on_create = "OVERWRITE" # MED-06
+  addon_version               = "v1.68.0-eksbuild.1" # latest build on the EKS 1.37 compatibility list
+  resolve_conflicts_on_create = "OVERWRITE"          # MED-06
   resolve_conflicts_on_update = "OVERWRITE"
 
   service_account_role_arn = aws_iam_role.ebs_csi.arn

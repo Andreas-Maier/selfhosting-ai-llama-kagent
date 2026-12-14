@@ -68,17 +68,23 @@ tofu providers lock \
 git add .terraform.lock.hcl && git commit -m "chore: add provider lock file"
 ```
 
-### 4. Restrict API endpoint access (recommended)
+### 4. API endpoint access — automatic via deploy.sh
 
-The EKS public API endpoint defaults to `0.0.0.0/0`. Set it to your egress IP
-before sharing the cluster:
+`deploy.sh` detects your public egress IP at startup and restricts the EKS
+public API endpoint to it (`/32`) via `-var="allowed_public_access_cidrs=..."`
+on every phase. This matters: ISP IP rotation otherwise locks the Kubernetes
+providers and kubectl out of the API mid-deploy. If detection fails (no
+internet / all check services unreachable), the script hard-aborts before
+touching anything.
+
+For a bare `tofu apply` outside `deploy.sh`, set the IP manually:
 
 ```bash
 # Find your egress IP
 curl -s https://checkip.amazonaws.com
 
 # infra/terraform.tfvars
-allowed_public_access_cidrs = ["203.0.113.42/32"]
+allowed_public_access_cidrs = ["94.135.169.210/32"]
 ```
 
 ### 5. Review the plan
@@ -90,18 +96,24 @@ tofu plan -var-file=terraform.tfvars
 ### 6. Apply
 
 ```bash
-tofu apply -var-file=terraform.tfvars
+./deploy.sh   # three-phase: infra -> CNPG + kagent/substrate -> sre-agents
 ```
 
-The apply takes 25–35 minutes end-to-end:
+Phase separation exists because `kubernetes_manifest` resources (CNPG
+Cluster, Harness/AgentTemplate/Agent) validate against CRD schemas at plan
+time, and their CRDs (postgresql.cnpg.io, api.kagent.dev) are installed by
+earlier phases' Helm charts. The script targets each phase's modules only.
+
+The apply takes 30–45 minutes end-to-end:
 
 | Phase | Duration |
 |---|---|
 | VPC + subnets | ~2 min |
-| EKS control plane | ~12 min |
+| EKS control plane (Kubernetes 1.37 — required by kagent 1.0) | ~12 min |
 | Node groups | ~5 min |
-| Helm releases (NVIDIA, CA, NTH, LBC, llama-server, kagent) | ~5 min |
-| llama-server model pull (llama3.2 default, fresh volume) | ~2 min |
+| Helm releases (NVIDIA, CA, NTH, LBC, llama-server, monitoring) | ~5 min |
+| CNPG Postgres cluster + kagent/Agent Substrate releases | ~6 min |
+| llama-server model pull (Qwen3.8-27B, fresh volume) | ~10 min |
 
 ### 7. Configure kubectl and verify
 
@@ -117,11 +129,29 @@ kubectl get pods -n llama-server -o wide
 # kagent components on system nodes
 kubectl get pods -n kagent -o wide
 
+# Agent Substrate control plane + node agents
+kubectl get pods -n ate-system -o wide
+
+# WorkerPool serving agent sandboxes (READY must match DESIRED)
+kubectl get workerpools -n kagent
+
 # ALB hostname (~60 s after apply for AWS to provision)
 tofu output kagent_ui_hostname
 ```
 
 Open `http://<hostname>` in a browser to reach the kagent UI.
+
+Smoke-test the agents:
+
+```bash
+# Install the kagent CLI, then:
+kagent agent list                       # both sre agents must show READY=True
+kagent agent get sre-reactive-agent
+
+export SESSION_ID=$(kagent agent session create --agent sre-reactive-agent -o json | jq -r '.session.id')
+kagent agent invoke --session $SESSION_ID --task "Reply with the word ready."
+kagent agent session delete $SESSION_ID
+```
 
 ---
 
@@ -131,17 +161,14 @@ All defaults are in `infra/variables.tf`. Override in `terraform.tfvars`:
 
 ```hcl
 # infra/terraform.tfvars (gitignored)
-cluster_name                = "kagent-prod"
-environment                 = "production"
+cluster_name = "kagent-prod"
+environment  = "production"
+# allowed_public_access_cidrs: auto-set by deploy.sh (detected egress IP);
+# only set manually for bare tofu runs.
 allowed_public_access_cidrs = ["203.0.113.42/32"]
 
-gpu_spot_instance_types     = ["g5.2xlarge", "g5.4xlarge", "g5.xlarge"]
-gpu_ondemand_instance_types = ["g5.2xlarge"]
-gpu_desired_size            = 2
-gpu_max_size                = 10
-
-ollama_models   = ["llama3.2", "qwen2.5:14b"]
-ollama_pvc_size = "200Gi"
+gpu_instance_types = ["g5.2xlarge"]
+gpu_max_size       = 10
 ```
 
 | Variable | Default | Description |
@@ -151,18 +178,47 @@ ollama_pvc_size = "200Gi"
 | `environment` | `production` | Tag applied to all resources (`production`, `staging`, `dev`) |
 | `kubernetes_version` | `1.33` | EKS version |
 | `vpc_cidr` | `10.0.0.0/16` | VPC CIDR |
-| `allowed_public_access_cidrs` | `["0.0.0.0/0"]` | IPs allowed to reach the EKS API |
+| `allowed_public_access_cidrs` | `["0.0.0.0/0"]` | IPs allowed to reach the EKS API — auto-set by deploy.sh to the detected egress IP |
 | `system_instance_types` | `["m5.large"]` | CPU node instance types |
 | `system_min_size` | `2` | Minimum system nodes |
 | `system_max_size` | `4` | Maximum system nodes |
-| `gpu_spot_instance_types` | `["g5.2xlarge", ...]` | GPU Spot instance types (diverse for capacity) |
-| `gpu_ondemand_instance_types` | `["g5.2xlarge"]` | GPU on-demand fallback type (narrow for cost control) |
-| `gpu_min_size` | `0` | Minimum GPU nodes (0 = scale to zero when idle) |
-| `gpu_max_size` | `5` | Maximum GPU nodes per group |
-| `gpu_desired_size` | `1` | Initial GPU node count |
-| `ollama_models` | `["llama3.2"]` | Models pulled at Ollama startup |
-| `ollama_pvc_size` | `100Gi` | EBS volume size for model weights |
-| `ollama_num_ctx` | `64000` | Context window size (tokens) passed to Ollama |
+| `gpu_instance_types` | `["g5.2xlarge"]` | GPU node instance types (on-demand, min 1 node at all times) |
+| `gpu_max_size` | `5` | Maximum GPU nodes (Cluster Autoscaler headroom) |
+
+Model defaults (override in the `llama-server` module): Qwen3.8-27B Q4_K_L
+(18.8 GB), 64k context window with q8_0 KV cache, served as `qwen3.8-27b`.
+The model is downloaded from HuggingFace on first start and kept on a
+Retain-policy EBS volume.
+
+### GPU sizing — A10G (g5.2xlarge, 24 GB)
+
+| Component | VRAM |
+|---|---|
+| Weights (Q4_K_L, imatrix) | ~18.8 GB |
+| KV cache @ 64k tokens, q8_0 | ~2.1 GB |
+| CUDA context + compute buffers | ~1.0 GB |
+| **Total** | **~21.9 GB / ~23.5 GB usable** |
+
+Qwen3.8-27B uses hybrid attention (16 of 64 layers hold a full-attention KV
+entry, the rest are linear-attention with a fixed-size state), which is what
+makes a 64k window affordable on a 24 GB card. If the pod OOMs at model load,
+drop `context_size` to `49152`. The bundled MTP layers allow speculative
+decoding (`speculative_decoding = true`) for ~2x decode speed, but it is
+off by default until tool-calling with it has been verified.
+
+### Context budget per SRE agent run
+
+| Component | Reactive agent | Optimizer agent |
+|---|---|---|
+| System prompt (incl. namespace blacklist) | ~0.8k tok | ~0.9k tok |
+| Tool schemas (MCP) | ~8-14k tok | ~6.5-11k tok |
+| Trigger (alert + playbook / nightly task) | ~0.3-0.4k tok | ~0.1k tok |
+| Reasoning (<=512/turn) + tool results, 8-12 turns | ~15-25k tok | ~8-18k tok |
+| **Peak context** | **~25-40k tok** | **~15-30k tok** |
+
+The 64k window gives the reactive agent headroom for its worst case; the
+optimizer agent fits comfortably. Expected output per run: ~5-8k tokens
+(reasoning + tool calls + final answer), ~3-6 min wall time per agent run.
 
 
 ## Teardown
@@ -193,7 +249,7 @@ Destroys in reverse dependency order (~15 min):
 > ```bash
 > # Find the volume
 > aws ec2 describe-volumes \
->   --filters "Name=tag:kubernetes.io/created-for/pvc/namespace,Values=ollama" \
+>   --filters "Name=tag:kubernetes.io/created-for/pvc/namespace,Values=llama-server" \
 >   --query "Volumes[*].[VolumeId,State]" --output table
 >
 > aws ec2 delete-volume --volume-id vol-xxxxxxxxxxxxxxxxx
@@ -228,28 +284,34 @@ AWS ALB  (provisioned by AWS LBC from Ingress managed in OpenTofu)
     ▼
 kagent UI  (CPU system node, namespace: kagent, port 8080)
     │
-kagent Engine ──HTTP──► llama-server.llama-server.svc.cluster.local
-                                    │
-                                    ▼
-                         llama-server pod (GPU node, g5.2xlarge)
-                           nvidia.com/gpu: 1 (A10G, 24 GB VRAM)
-                           EBS gp3-retain PVC (model weights, 100 Gi default)
+kagent controller ──A2A 1.0──► Agent Actors (gVisor sandboxes on the
+    │                          kagent-default WorkerPool, suspend/resume
+    │                          per turn, snapshots in bundled rustfs)
+    ├──OpenAI API──► llama-server.llama-server.svc.cluster.local
+    │                        │
+    │                        ▼
+    │             llama-server pod (GPU node, g5.2xlarge)
+    │               nvidia.com/gpu: 1 (A10G, 24 GB VRAM)
+    │               EBS gp3-retain PVC (model weights, 100 Gi default)
+    │
+    └──PostgreSQL──► CNPG cluster kagent-db (schemas: kagent, substrate)
 ```
 
 | Layer | Component                                                | Module                           |
-|---|----------------------------------------------------------|----------------------------------|
+|---|---|----------------------------------------------------------|----------------------------------|
 | IaC | OpenTofu + `terraform-aws-modules/eks` v21               | —                                |
 | Network | VPC, 3 AZs, /20 private + /24 public subnets, single NAT | `modules/vpc`                    |
-| Cluster | EKS 1.33, audit logs, private + public endpoint          | `modules/eks`                    |
+| Cluster | EKS 1.37, audit logs, private + public endpoint          | `modules/eks`                    |
 | System nodes | `m5.large` x2, ON_DEMAND, no taints                      | `modules/eks`                    |
-| GPU Spot nodes | `g5.2xlarge` (diverse list), Spot, CA-managed            | `modules/eks`                    |
-| GPU on-demand fallback | `g5.2xlarge`, ON_DEMAND, CA-managed                      | `modules/eks`                    |
+| GPU nodes | `g5.2xlarge`, ON_DEMAND, min 1 at all times, CA-managed  | `modules/eks`                    |
 | GPU device plugin | NVIDIA Device Plugin + GFD                               | `modules/gpu-addons`             |
-| Spot handling | AWS Node Termination Handler                             | `modules/node-termination-handler` |
+| Node lifecycle handling | AWS Node Termination Handler                      | `modules/node-termination-handler` |
 | Autoscaling | Cluster Autoscaler with IRSA                             | `modules/cluster-autoscaler`     |
 | Storage (default) | EBS CSI, `ebs-gp3` (Delete policy)                       | `modules/storage`                |
 | Storage (models) | EBS CSI, `ebs-gp3-retain` (Retain policy)                | `modules/storage`                |
 | Ingress controller | AWS LBC v2.13.2                                          | `modules/ingress`                |
 | LLM server | llama-server (GPU node, ebs-gp3-retain PVC)              | `modules/llama-server`           |
-| Agent framework | kagent v0.9.9 (CPU nodes)                                | `modules/kagent`                 |
+| Database | CNPG PostgreSQL 17 (kagent + Agent Substrate schemas)    | `modules/kagent-db`              |
+| Agent runtime | Agent Substrate v1.0.0 (atelet, control plane, rustfs)    | `modules/kagent`                 |
+| Agent framework | kagent v1.0.0 (controller, UI, tool server, WorkerPool)  | `modules/kagent`                 |
 | kagent UI access | ALB Ingress, HTTP                                        | `modules/kagent`                 |

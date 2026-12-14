@@ -28,7 +28,9 @@ resource "helm_release" "node_termination_handler" {
       enableRebalanceMonitoring      = true
       enableRebalanceDraining        = false # rebalance = cordon only, not drain
 
-      # NTH must run on GPU nodes to handle their Spot interruptions.
+      # NTH must run on GPU nodes to handle ASG lifecycle events and
+      # scheduled maintenance (Spot draining stays enabled in case Spot
+      # capacity is ever reintroduced).
       # It tolerates the nvidia.com/gpu:NoSchedule taint.
       tolerations = [
         {
